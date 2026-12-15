@@ -28,8 +28,10 @@ namespace VideoEditor.Encoding
 
             EncodePlan plan = FfmpegCommandBuilder.CreatePlan(s, info);
 
-            log($"Encoder: {s.Encoder}, clip: {plan.Duration.ToString("0.###", CultureInfo.InvariantCulture)} s");
-            if (plan.VideoKbps is double vk)
+            log(Describe(plan));
+            if (plan.CopyVideo)
+                log("Copying the video stream (no re-encode).");
+            else if (plan.VideoKbps is double vk)
                 log(string.Create(CultureInfo.InvariantCulture,
                     $"Target: {s.TargetSizeMB} MB → video {vk:0} kbps + audio {(plan.HasAudio ? s.AudioBitrateKbps : 0)} kbps{(plan.TwoPass ? ", two-pass" : "")}"));
             else
@@ -62,6 +64,12 @@ namespace VideoEditor.Encoding
                     if (plan.TargetBytes is not long target || size <= target)
                         return new EncodeResult(size, attempt, plan.VideoKbps, true);
 
+                    if (plan.CopyVideo)
+                    {
+                        log("Over the target: a copied stream can't be made smaller. Turn off \"Copy video\" to re-encode.");
+                        return new EncodeResult(size, attempt, null, false);
+                    }
+
                     if (attempt >= MaxAttempts)
                     {
                         log("Still over the target after retries.");
@@ -71,15 +79,17 @@ namespace VideoEditor.Encoding
                     double overshoot = (double)size / target;
                     double plannedKbps = plan.VideoKbps!.Value;
 
-                    // Way over with NVENC means it can't get that low at this resolution (it runs out of
-                    // quantizer range on noisy/high-motion footage). x264 two-pass reliably can, so switch.
-                    if (s.Encoder != VideoEncoder.Libx264 && overshoot > 1.25)
+                    // Way over with a GPU encoder means it can't get that low at this resolution (it runs out of
+                    // quantizer range on noisy/high-motion footage). A CPU encoder in two passes reliably can.
+                    if (plan.Encoder.IsHardware && overshoot > 1.25)
                     {
+                        var fallback = EncoderCatalog.SoftwareFallback(plan.Encoder);
                         log(string.Create(CultureInfo.InvariantCulture,
-                            $"{s.Encoder} came out {overshoot:0.0}x the target; switching to libx264 two-pass (slower, but exact)."));
-                        s.Encoder = VideoEncoder.Libx264;
+                            $"{plan.Encoder.Id} came out {overshoot:0.0}x the target; switching to {fallback.Id} two-pass (slower, but exact)."));
+                        plan.Encoder = fallback;
                         plan.TwoPass = true;
                         passes = 2;
+                        firstPassDone = false;
                         continue;
                     }
 
@@ -105,6 +115,41 @@ namespace VideoEditor.Encoding
                 {
                     try { File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
+            }
+        }
+
+        public static string Describe(EncodePlan plan)
+        {
+            string video = plan.CopyVideo
+                ? $"copy, {plan.OutWidth}x{plan.OutHeight}"
+                : string.Create(CultureInfo.InvariantCulture,
+                    $"{plan.Encoder.Id} → {plan.OutWidth}x{plan.OutHeight} @ {plan.OutFps:0.##} fps{(plan.ResolutionNote != null ? " (" + plan.ResolutionNote + ")" : "")}");
+            return string.Create(CultureInfo.InvariantCulture, $"Video: {video}, clip: {plan.Duration:0.###} s");
+        }
+
+        /// <summary>
+        /// Runs hand-edited ffmpeg command lines (one per line, "ffmpeg" prefix optional, lines starting with # skipped),
+        /// in the temp folder so two-pass log files land there. No size check or retries.
+        /// </summary>
+        public async Task RunCommandLinesAsync(IEnumerable<string> lines, double durationSec, IProgress<double>? progress, CancellationToken ct)
+        {
+            var commands = lines
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0 && !l.StartsWith('#'))
+                .Select(FfmpegCommandBuilder.SplitCommandLine)
+                .Select(args => args.Count > 0 && Path.GetFileNameWithoutExtension(args[0]).Equals("ffmpeg", StringComparison.OrdinalIgnoreCase) ? args.Skip(1).ToList() : args)
+                .Where(args => args.Count > 0)
+                .ToList();
+
+            for (int i = 0; i < commands.Count; i++)
+            {
+                int index = i;
+                log("");
+                log($"Command {i + 1}/{commands.Count}: ffmpeg " + FfmpegCommandBuilder.ToCommandLine(commands[i]));
+                IProgress<double>? p = progress == null ? null : new SyncProgress(f => progress.Report((index + f) / commands.Count));
+                FfmpegResult result = await FfmpegRunner.RunAsync(ffmpegPath, commands[i], durationSec, p, null, ct, Path.GetTempPath());
+                if (result.ExitCode != 0)
+                    throw new InvalidOperationException($"ffmpeg failed (exit code {result.ExitCode}):\r\n" + string.Join("\r\n", result.LastErrorLines));
             }
         }
 

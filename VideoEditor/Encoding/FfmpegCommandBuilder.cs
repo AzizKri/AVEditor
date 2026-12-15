@@ -11,10 +11,33 @@ namespace VideoEditor.Encoding
         public bool HasAudio { get; init; }
         /// <summary>Exact byte limit when a target size was set.</summary>
         public long? TargetBytes { get; init; }
-        /// <summary>Video bitrate in kbps; null = quality mode (no size target).</summary>
+        /// <summary>Video bitrate in kbps; null = quality mode (no size target) or stream copy.</summary>
         public double? VideoKbps { get; set; }
-        /// <summary>libx264 with a size target encodes in two passes.</summary>
+        /// <summary>CPU encoders with a size target encode in two passes.</summary>
         public bool TwoPass { get; set; }
+        /// <summary>The encoder actually used (EncodeJob may switch to a CPU encoder mid-way).</summary>
+        public required EncoderInfo Encoder { get; set; }
+
+        public bool CopyVideo { get; init; }
+
+        public int SourceWidth { get; init; }
+        public int SourceHeight { get; init; }
+        public double SourceFps { get; init; }
+        public int OutWidth { get; init; }
+        public int OutHeight { get; init; }
+        public double OutFps { get; init; }
+        /// <summary>Set when Auto picked the resolution, e.g. "Auto → 720p".</summary>
+        public string? ResolutionNote { get; init; }
+
+        public bool Scaled => OutWidth != SourceWidth || OutHeight != SourceHeight;
+        public bool FpsChanged => Math.Abs(OutFps - SourceFps) > 0.01;
+
+        /// <summary>Video bits per pixel per frame: the "is this enough bitrate" measure.</summary>
+        public double? BitsPerPixel => VideoKbps is double k && OutWidth > 0 && OutHeight > 0 && OutFps > 0
+            ? k * 1000 / (OutWidth * (double)OutHeight * OutFps)
+            : null;
+
+        public bool LowBitrate => BitsPerPixel is double bpp && bpp < Encoder.MinBitsPerPixel;
     }
 
     /// <summary>
@@ -27,15 +50,15 @@ namespace VideoEditor.Encoding
         /// <summary>Below this the picture is mush at any resolution; refuse rather than produce garbage.</summary>
         public const double MinVideoKbps = 50;
 
+        private static readonly int[] AutoShortSides = { 2160, 1440, 1080, 900, 720, 540, 480, 360 };
+
         public static EncodePlan CreatePlan(EncodeSettings s, MediaInfo info)
         {
-            if (info.Video == null)
-                throw new InvalidOperationException("The input has no video stream.");
+            var v = info.Video ?? throw new InvalidOperationException("The input has no video stream.");
             if (info.Duration <= 0)
                 throw new InvalidOperationException("Could not read the video's duration.");
 
-            double start = s.Start;
-            if (start < 0) start = 0;
+            double start = Math.Max(0, s.Start);
             if (start >= info.Duration)
                 throw new InvalidOperationException("Start time is past the end of the video.");
 
@@ -45,13 +68,13 @@ namespace VideoEditor.Encoding
 
             double duration = end - start;
             bool hasAudio = !s.MuteAudio && IncludedTracks(s, info).Count > 0;
+            EncoderInfo encoder = s.Encoder;
 
-            long? targetBytes = null;
+            long? targetBytes = s.TargetSizeMB > 0 ? (long)(s.TargetSizeMB * BytesPerMB) : null;
             double? videoKbps = null;
-            if (s.TargetSizeMB > 0)
+            if (targetBytes is long tb && !s.CopyVideo)
             {
-                targetBytes = (long)(s.TargetSizeMB * BytesPerMB);
-                videoKbps = ComputeVideoKbps(targetBytes.Value, duration, hasAudio ? s.AudioBitrateKbps : 0, s.SizeSafetyMargin);
+                videoKbps = ComputeVideoKbps(tb, duration, hasAudio ? s.AudioBitrateKbps : 0, s.SizeSafetyMargin);
                 if (videoKbps < MinVideoKbps)
                 {
                     throw new InvalidOperationException(string.Create(CultureInfo.InvariantCulture,
@@ -60,6 +83,43 @@ namespace VideoEditor.Encoding
                 }
             }
 
+            // Frame rate: only ever lowered
+            double srcFps = v.Fps > 0 ? v.Fps : 30;
+            double outFps = srcFps;
+            if (!s.CopyVideo && s.Fps is double f && f > 0 && f < srcFps - 0.01)
+                outFps = f;
+
+            // Resolution: by the short side, so "720p" also does the right thing for vertical video. Never upscaled.
+            int srcShort = Math.Min(v.Width, v.Height);
+            int shortSide = srcShort;
+            string? note = null;
+            if (!s.CopyVideo)
+            {
+                switch (s.Resolution.Mode)
+                {
+                    case ResolutionMode.Fixed when s.Resolution.ShortSide > 0:
+                        shortSide = Math.Min(s.Resolution.ShortSide, srcShort);
+                        break;
+
+                    case ResolutionMode.Auto when videoKbps is double kbps:
+                        var candidates = AutoShortSides.Where(c => c < srcShort).Prepend(srcShort).ToList();
+                        shortSide = candidates[^1];
+                        foreach (int c in candidates)
+                        {
+                            var (cw, ch) = ScaledSize(v.Width, v.Height, c);
+                            if (kbps * 1000 / (cw * (double)ch * outFps) >= encoder.MinBitsPerPixel)
+                            {
+                                shortSide = c;
+                                break;
+                            }
+                        }
+                        note = shortSide >= srcShort ? "Auto → source size" : $"Auto → {shortSide}p";
+                        break;
+                }
+            }
+
+            var (outW, outH) = s.CopyVideo ? (v.Width, v.Height) : ScaledSize(v.Width, v.Height, shortSide);
+
             return new EncodePlan
             {
                 Start = start,
@@ -67,8 +127,29 @@ namespace VideoEditor.Encoding
                 HasAudio = hasAudio,
                 TargetBytes = targetBytes,
                 VideoKbps = videoKbps,
-                TwoPass = videoKbps != null && s.Encoder == VideoEncoder.Libx264,
+                TwoPass = videoKbps != null && encoder.TwoPassForSize,
+                Encoder = encoder,
+                CopyVideo = s.CopyVideo,
+                SourceWidth = v.Width,
+                SourceHeight = v.Height,
+                SourceFps = srcFps,
+                OutWidth = outW,
+                OutHeight = outH,
+                OutFps = outFps,
+                ResolutionNote = note,
             };
+        }
+
+        /// <summary>Size with the short side scaled to <paramref name="shortSide"/>, both dimensions even (4:2:0 needs it).</summary>
+        public static (int W, int H) ScaledSize(int srcW, int srcH, int shortSide)
+        {
+            double scale = Math.Min(1.0, shortSide / (double)Math.Min(srcW, srcH));
+            static int Even(double x) => Math.Max(2, (int)Math.Round(x / 2) * 2);
+            int w = Even(srcW * scale), h = Even(srcH * scale);
+            // Rounding to even can round odd source dimensions *up*; never exceed the source.
+            if (w > srcW) w -= 2;
+            if (h > srcH) h -= 2;
+            return (w, h);
         }
 
         /// <summary>
@@ -112,23 +193,30 @@ namespace VideoEditor.Encoding
 
             // --- Video
             a.AddRange(new[] { "-map", "0:v:0" });
-            a.AddRange(VideoCodecArgs(s.Encoder, plan.VideoKbps));
+            if (plan.CopyVideo)
+            {
+                a.AddRange(new[] { "-c:v", "copy" });
+            }
+            else
+            {
+                a.AddRange(VideoCodecArgs(plan.Encoder, s.Preset, plan.VideoKbps, pass, passLogPrefix ?? "ffmpeg2pass"));
 
-            // yuv420p needs even dimensions; only touch the size when the source is odd.
-            var v = info.Video!;
-            if (v.Width % 2 != 0 || v.Height % 2 != 0)
-                a.AddRange(new[] { "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2" });
+                var filters = new List<string>();
+                if (plan.FpsChanged)
+                    filters.Add("fps=" + TimeFormat.Arg(plan.OutFps)); // first, so scaling only touches frames that are kept
+                if (plan.Scaled)
+                    filters.Add($"scale={plan.OutWidth}:{plan.OutHeight}:flags=lanczos");
+                if (filters.Count > 0)
+                    a.AddRange(new[] { "-vf", string.Join(",", filters) });
 
-            // 8-bit 4:2:0 plays everywhere Discord embeds; 10-bit/HDR/4:4:4 sources otherwise won't.
-            a.AddRange(new[] { "-pix_fmt", "yuv420p" });
-
-            if (pass is 1 or 2)
-                a.AddRange(new[] { "-pass", pass.ToString(CultureInfo.InvariantCulture), "-passlogfile", passLogPrefix ?? "ffmpeg2pass" });
+                // 8-bit 4:2:0 plays everywhere Discord embeds; 10-bit/HDR/4:4:4 sources otherwise won't.
+                a.AddRange(new[] { "-pix_fmt", plan.Encoder.PixelFormat });
+            }
 
             // --- Audio encode
             if (audioMap != null)
             {
-                a.AddRange(new[] { "-map", audioMap });
+                a.AddRange(new[] { "-map", audioMap }); // after the video map: video stays stream 0
                 a.AddRange(new[] { "-c:a", "aac", "-b:a", $"{s.AudioBitrateKbps}k", "-ac", "2" });
             }
             else
@@ -138,6 +226,12 @@ namespace VideoEditor.Encoding
 
             // Drop subtitle and data streams (timecode, telemetry) — Discord ignores them and some break mp4 muxing.
             a.AddRange(new[] { "-sn", "-dn" });
+
+            if (plan.CopyVideo)
+                a.AddRange(new[] { "-avoid_negative_ts", "make_zero" }); // copied streams start at the keyframe before Start
+
+            // User's extra options last, so they override ours.
+            a.AddRange(SplitCommandLine(s.ExtraArgs));
 
             if (firstPass)
             {
@@ -153,36 +247,96 @@ namespace VideoEditor.Encoding
             return a;
         }
 
-        private static IEnumerable<string> VideoCodecArgs(VideoEncoder encoder, double? videoKbps)
+        private static List<string> VideoCodecArgs(EncoderInfo e, string? preset, double? kbps, int pass, string passLog)
         {
-            switch (encoder)
+            preset = !string.IsNullOrEmpty(preset) && e.Presets.Contains(preset) ? preset : e.DefaultPreset;
+            var a = new List<string> { "-c:v", e.Id };
+
+            // hvc1 tag: HEVC in mp4 is only recognised by browsers/Apple players with it.
+            if (e.Codec == VideoCodec.Hevc)
+                a.AddRange(new[] { "-tag:v", "hvc1" });
+
+            switch (e.Family)
             {
-                case VideoEncoder.H264Nvenc:
-                    var n = new List<string> { "-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-profile:v", "high",
-                                               "-spatial-aq", "1", "-rc-lookahead", "20" };
-                    if (videoKbps is double nk)
+                case EncoderFamily.X264:
+                    a.AddRange(new[] { "-preset", preset, "-profile:v", "high" });
+                    if (kbps is double xk)
+                    {
+                        a.AddRange(new[] { "-b:v", Kbps(xk) }); // two-pass ABR hits the average accurately on its own
+                        if (pass is 1 or 2)
+                            a.AddRange(new[] { "-pass", pass.ToString(CultureInfo.InvariantCulture), "-passlogfile", passLog });
+                    }
+                    else
+                    {
+                        a.AddRange(new[] { "-crf", "20" });
+                    }
+                    break;
+
+                case EncoderFamily.X265:
+                    a.AddRange(new[] { "-preset", preset });
+                    string x265Params = "log-level=error";
+                    if (kbps is double hk)
+                    {
+                        a.AddRange(new[] { "-b:v", Kbps(hk) });
+                        if (pass is 1 or 2)
+                            x265Params += $":pass={pass}:stats={passLog}.x265";
+                    }
+                    else
+                    {
+                        a.AddRange(new[] { "-crf", "24" });
+                    }
+                    a.AddRange(new[] { "-x265-params", x265Params });
+                    break;
+
+                case EncoderFamily.Nvenc:
+                    a.AddRange(new[] { "-preset", preset, "-tune", "hq", "-spatial-aq", "1", "-rc-lookahead", "20" });
+                    if (e.Codec == VideoCodec.H264)
+                        a.AddRange(new[] { "-profile:v", "high" });
+                    if (kbps is double nk)
                     {
                         // CBR: NVENC's VBR lands erratically (±20%), CBR within ~1% whenever the bitrate is
                         // reachable at all. When it isn't (very noisy footage at a low rate) it maxes out the
-                        // quantizer and overshoots; EncodeJob then falls back to libx264 two-pass.
-                        n.AddRange(new[] { "-rc", "cbr", "-multipass", "fullres",
+                        // quantizer and overshoots; EncodeJob then falls back to a CPU encoder.
+                        a.AddRange(new[] { "-rc", "cbr", "-multipass", "fullres",
                                            "-b:v", Kbps(nk), "-maxrate", Kbps(nk), "-bufsize", Kbps(nk * 2) });
                     }
                     else
                     {
-                        n.AddRange(new[] { "-rc", "vbr", "-cq", "23", "-b:v", "0" });
+                        string cq = e.Codec switch { VideoCodec.H264 => "23", VideoCodec.Hevc => "26", _ => "30" };
+                        a.AddRange(new[] { "-rc", "vbr", "-cq", cq, "-b:v", "0" });
                     }
-                    return n;
+                    break;
 
-                case VideoEncoder.Libx264:
-                default:
-                    var x = new List<string> { "-c:v", "libx264", "-preset", "medium", "-profile:v", "high" };
-                    if (videoKbps is double xk)
-                        x.AddRange(new[] { "-b:v", Kbps(xk) }); // two-pass ABR hits the average accurately on its own
+                case EncoderFamily.Amf:
+                    a.AddRange(new[] { "-quality", preset });
+                    if (e.Codec == VideoCodec.H264)
+                        a.AddRange(new[] { "-profile:v", "high" });
+                    if (kbps is double ak)
+                    {
+                        a.AddRange(new[] { "-rc", "cbr", "-filler_data", "0",
+                                           "-b:v", Kbps(ak), "-maxrate", Kbps(ak), "-bufsize", Kbps(ak * 2) });
+                    }
                     else
-                        x.AddRange(new[] { "-crf", "20" });
-                    return x;
+                    {
+                        int qp = e.Codec == VideoCodec.H264 ? 22 : 24;
+                        a.AddRange(new[] { "-rc", "cqp", "-qp_i", qp.ToString(CultureInfo.InvariantCulture),
+                                           "-qp_p", (qp + 2).ToString(CultureInfo.InvariantCulture) });
+                    }
+                    break;
+
+                case EncoderFamily.Qsv:
+                    // Not testable without an Intel GPU; standard documented options only.
+                    a.AddRange(new[] { "-preset", preset });
+                    if (e.Codec == VideoCodec.H264)
+                        a.AddRange(new[] { "-profile:v", "high" });
+                    if (kbps is double qk)
+                        a.AddRange(new[] { "-b:v", Kbps(qk), "-maxrate", Kbps(qk), "-bufsize", Kbps(qk * 2) });
+                    else
+                        a.AddRange(new[] { "-global_quality", "23" });
+                    break;
             }
+
+            return a;
         }
 
         /// <summary>Volume + mix graph for the given tracks; its output is labelled [aout]. Also used by the preview player.</summary>
@@ -215,11 +369,56 @@ namespace VideoEditor.Encoding
 
         private static string Kbps(double kbps) => Math.Max(1, Math.Round(kbps)).ToString("0", CultureInfo.InvariantCulture) + "k";
 
-        /// <summary>Renders an argument list as a copy-pasteable command line, for the log.</summary>
+        /// <summary>Renders an argument list as a copy-pasteable command line.</summary>
         public static string ToCommandLine(IEnumerable<string> args) =>
             string.Join(" ", args.Select(arg =>
-                arg.Length == 0 || arg.Any(c => char.IsWhiteSpace(c) || c is '"' or ';' or '[' or '&')
+                arg.Length == 0 || arg.Any(c => char.IsWhiteSpace(c) || c is '"' or ';' or '[' or '&' or '|' or '<' or '>')
                     ? "\"" + arg.Replace("\"", "\\\"") + "\""
                     : arg));
+
+        /// <summary>
+        /// Splits a command line into arguments: whitespace separates, double quotes group,
+        /// and \" is a literal quote (the inverse of <see cref="ToCommandLine"/>).
+        /// </summary>
+        public static List<string> SplitCommandLine(string? text)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrWhiteSpace(text)) return result;
+
+            var current = new StringBuilder();
+            bool inQuotes = false, hasToken = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (c == '\\' && i + 1 < text.Length && text[i + 1] == '"')
+                {
+                    current.Append('"');
+                    hasToken = true;
+                    i++;
+                }
+                else if (c == '"')
+                {
+                    inQuotes = !inQuotes;
+                    hasToken = true;
+                }
+                else if (char.IsWhiteSpace(c) && !inQuotes)
+                {
+                    if (hasToken)
+                    {
+                        result.Add(current.ToString());
+                        current.Clear();
+                        hasToken = false;
+                    }
+                }
+                else
+                {
+                    current.Append(c);
+                    hasToken = true;
+                }
+            }
+            if (hasToken)
+                result.Add(current.ToString());
+            return result;
+        }
     }
 }

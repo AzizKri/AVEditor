@@ -13,7 +13,6 @@ namespace VideoEditor
         private string? inputPathString;
         private string? outputPathString;
         private MediaInfo? mediaInfo;
-        private Task<VideoEncoder>? encoderTask;
         private CancellationTokenSource? encodeCts;
 
         private TimelineControl timelineControl = null!;
@@ -38,6 +37,7 @@ namespace VideoEditor
         {
             InitializeComponent();
             InitializeTimelineAndTransport();
+            InitializeVideoPanel();
 
             ffmpegPath = FfmpegLocator.FindFfmpeg();
             ffprobePath = FfmpegLocator.FindFfprobe();
@@ -87,7 +87,11 @@ namespace VideoEditor
             // Wire up text box events
             startFrom.TextChanged += StartFrom_TextChanged;
             endAt.TextChanged += EndAt_TextChanged;
-            mute.CheckedChanged += (_, _) => RestartPlaybackWithNewAudio();
+            mute.CheckedChanged += (_, _) => { RestartPlaybackWithNewAudio(); UpdateEstimate(); };
+            fileSize.ValueChanged += (_, _) => UpdateEstimate();
+            fileSize.TextChanged += (_, _) => UpdateEstimate(); // while typing, before the box commits its value
+            startFrom.TextChanged += (_, _) => UpdateEstimate();
+            endAt.TextChanged += (_, _) => UpdateEstimate();
 
             if (ffmpegPath == null || ffprobePath == null)
             {
@@ -101,7 +105,7 @@ namespace VideoEditor
             }
 
             // Test the GPU encoder in the background so the first Run doesn't wait on it.
-            encoderTask = EncoderProbe.PickDefaultAsync(ffmpegPath);
+            _ = DetectEncodersAsync();
 
             // "VideoEditor.exe video.mp4" (also what Windows' "Open with" does)
             string[] args = Environment.GetCommandLineArgs();
@@ -414,6 +418,7 @@ namespace VideoEditor
                 AppendLog("Audio: " + a.DisplayName);
             AppendLog("");
             AppendLog(ShortcutHelp.Replace("\n", "\r\n"));
+            UpdateEstimate();
 
             player.Open(path, info);
             player.ShowFrameAt(0);
@@ -490,43 +495,59 @@ namespace VideoEditor
                 return;
             }
 
-            if (File.Exists(outputPathString) &&
-                MessageBox.Show($"{Path.GetFileName(outputPathString)} already exists. Overwrite it?", "Overwrite",
-                    MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+            if (!ConfirmOverwrite(outputPathString))
                 return;
+
+            await RunJobAsync(async (job, progress, ct) =>
+            {
+                EncodeResult result = await Task.Run(() => job.RunAsync(settings, mediaInfo, progress, ct));
+                string targetNote = settings.TargetSizeMB > 0
+                    ? string.Create(CultureInfo.InvariantCulture, $" (target {settings.TargetSizeMB} MB)")
+                    : "";
+                if (!result.HitTarget)
+                    BeginInvoke(() => MessageBox.Show(this, "The output is still over the target size. Try a smaller target, a lower resolution or a shorter clip.",
+                        "Over target", MessageBoxButtons.OK, MessageBoxIcon.Warning));
+                return string.Create(CultureInfo.InvariantCulture,
+                    $"{result.OutputBytes / FfmpegCommandBuilder.BytesPerMB:0.00} MB{targetNote}");
+            });
+        }
+
+        private bool ConfirmOverwrite(string path) =>
+            !File.Exists(path) ||
+            MessageBox.Show($"{Path.GetFileName(path)} already exists. Overwrite it?", "Overwrite",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Question) == DialogResult.Yes;
+
+        /// <summary>
+        /// Shared encode flow: pauses playback, locks the UI, turns Run into Cancel, shows progress,
+        /// and reports the result line the work returns (or the error).
+        /// </summary>
+        private async Task RunJobAsync(Func<EncodeJob, IProgress<double>, CancellationToken, Task<string>> work)
+        {
+            if (ffmpegPath == null || encodeCts != null) return;
 
             player?.Pause();
             UpdateTransport();
-            encodeCts = new CancellationTokenSource();
+            var cts = encodeCts = new CancellationTokenSource();
             SetEncoding(true);
             log.Clear();
 
             try
             {
-                settings.Encoder = encoderTask != null ? await encoderTask : VideoEncoder.Libx264;
-
-                var progress = new Progress<double>(f => progressBar.Value = (int)Math.Round(f * progressBar.Maximum));
-                var job = new EncodeJob(ffmpegPath, line => BeginInvoke(() => AppendLog(line)));
+                var progress = new Progress<double>(f => progressBar.Value = (int)Math.Round(Math.Clamp(f, 0, 1) * progressBar.Maximum));
+                var job = new EncodeJob(ffmpegPath, line => BeginInvokeSafe(() => AppendLog(line)));
                 var sw = Stopwatch.StartNew();
 
-                EncodeResult result = await Task.Run(() => job.RunAsync(settings, mediaInfo, progress, encodeCts.Token));
+                string summary = await work(job, progress, cts.Token);
 
                 progressBar.Value = progressBar.Maximum;
                 AppendLog("");
-                string targetNote = settings.TargetSizeMB > 0
-                    ? string.Create(CultureInfo.InvariantCulture, $" (target {settings.TargetSizeMB} MB)")
-                    : "";
-                AppendLog(string.Create(CultureInfo.InvariantCulture,
-                    $"Done in {sw.Elapsed.TotalSeconds:0.0} s: {result.OutputBytes / FfmpegCommandBuilder.BytesPerMB:0.00} MB{targetNote}"));
-                if (!result.HitTarget)
-                    MessageBox.Show("The output is still over the target size. Try a smaller target or a shorter clip.",
-                        "Over target", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                AppendLog(string.Create(CultureInfo.InvariantCulture, $"Done in {sw.Elapsed.TotalSeconds:0.0} s: {summary}"));
             }
             catch (OperationCanceledException)
             {
                 AppendLog("");
                 AppendLog("Cancelled.");
-                TryDelete(outputPathString);
+                if (outputPathString != null) TryDelete(outputPathString);
                 progressBar.Value = 0;
             }
             catch (Exception ex)
@@ -538,7 +559,7 @@ namespace VideoEditor
             }
             finally
             {
-                encodeCts.Dispose();
+                cts.Dispose();
                 encodeCts = null;
                 SetEncoding(false);
             }
@@ -558,16 +579,26 @@ namespace VideoEditor
                 end = endSec;
             }
 
-            return new EncodeSettings
+            var settings = new EncodeSettings
             {
                 InputPath = inputPathString!,
                 OutputPath = outputPathString!,
                 Start = start,
                 End = end,
-                TargetSizeMB = (double)fileSize.Value,
+                TargetSizeMB = ReadTargetSize(),
                 MuteAudio = mute.Checked,
                 AudioTracks = EncodeSettings.DefaultAudioTracks(mediaInfo!),
             };
+            ApplyVideoSettings(settings);
+            return settings;
+        }
+
+        /// <summary>The size box's typed text (it only commits its Value on leaving the box), else its Value.</summary>
+        private double ReadTargetSize()
+        {
+            if (decimal.TryParse(fileSize.Text, NumberStyles.Number, CultureInfo.CurrentCulture, out decimal typed))
+                return (double)Math.Clamp(typed, fileSize.Minimum, fileSize.Maximum);
+            return (double)fileSize.Value;
         }
 
         private void SetEncoding(bool encoding)
@@ -583,6 +614,7 @@ namespace VideoEditor
             btnPlay.Enabled = !encoding;
             btnSetStart.Enabled = !encoding;
             btnSetEnd.Enabled = !encoding;
+            videoGroup.Enabled = !encoding;
             if (encoding) progressBar.Value = 0;
         }
 

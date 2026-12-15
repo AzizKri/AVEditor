@@ -164,7 +164,7 @@
             log.ReadOnly = true;
             log.ScrollBars = ScrollBars.Both;
             log.WordWrap = false;
-            log.Size = new Size(638, 110);
+            log.Size = new Size(908, 110);
             log.TabIndex = 15;
             // 
             // filePath
@@ -236,7 +236,7 @@
             // 
             AutoScaleDimensions = new SizeF(7F, 17F);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(670, 474);
+            ClientSize = new Size(940, 474);
             Controls.Add(progressBar);
             Controls.Add(picPreview);
             Controls.Add(endAt);

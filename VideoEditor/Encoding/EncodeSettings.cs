@@ -1,11 +1,5 @@
 namespace VideoEditor.Encoding
 {
-    public enum VideoEncoder
-    {
-        Libx264,
-        H264Nvenc,
-    }
-
     public sealed class AudioTrackSettings
     {
         /// <summary>Index among audio streams (the N in "0:a:N").</summary>
@@ -13,6 +7,23 @@ namespace VideoEditor.Encoding
         public bool Include { get; set; } = true;
         /// <summary>Linear gain, 1.0 = unchanged.</summary>
         public double Volume { get; set; } = 1.0;
+    }
+
+    public enum ResolutionMode
+    {
+        /// <summary>Keep the source size.</summary>
+        Source,
+        /// <summary>Largest size the bitrate can carry cleanly (only differs from Source with a size target).</summary>
+        Auto,
+        /// <summary>Scale so the short side is <see cref="ResolutionSetting.ShortSide"/> (720 = 720p, also for vertical video).</summary>
+        Fixed,
+    }
+
+    public readonly record struct ResolutionSetting(ResolutionMode Mode, int ShortSide = 0)
+    {
+        public static ResolutionSetting Source => new(ResolutionMode.Source);
+        public static ResolutionSetting Auto => new(ResolutionMode.Auto);
+        public static ResolutionSetting P(int shortSide) => new(ResolutionMode.Fixed, shortSide);
     }
 
     /// <summary>Everything the user chose for one encode. Plain data, no UI.</summary>
@@ -32,11 +43,26 @@ namespace VideoEditor.Encoding
         /// <summary>Fraction of the target kept free for container overhead and encoder variance.</summary>
         public double SizeSafetyMargin { get; set; } = 0.03;
 
-        public VideoEncoder Encoder { get; set; } = VideoEncoder.Libx264;
+        /// <summary>ffmpeg encoder name, see <see cref="EncoderCatalog"/>.</summary>
+        public string EncoderId { get; set; } = "libx264";
+        /// <summary>Encoder speed/quality preset; null = the encoder's default.</summary>
+        public string? Preset { get; set; }
+
+        public ResolutionSetting Resolution { get; set; } = ResolutionSetting.Source;
+        /// <summary>Output frame rate; null = source. Never raised above the source.</summary>
+        public double? Fps { get; set; }
+
+        /// <summary>Copy the video stream as-is (no re-encode). Fast, lossless, but cuts land on keyframes and the size target can't be enforced.</summary>
+        public bool CopyVideo { get; set; }
+
+        /// <summary>Extra ffmpeg output options, appended after everything the app sets (so they can override it).</summary>
+        public string ExtraArgs { get; set; } = "";
 
         public bool MuteAudio { get; set; }
         public int AudioBitrateKbps { get; set; } = 128;
         public List<AudioTrackSettings> AudioTracks { get; set; } = new();
+
+        public EncoderInfo Encoder => EncoderCatalog.Get(EncoderId);
 
         /// <summary>
         /// Default track setup for a file. Matches the old hardcoded behaviour: one track as-is;
