@@ -31,7 +31,8 @@ namespace VideoEditor
         private const string ShortcutHelp =
             "Space / K: play / pause    P: play the selection\n" +
             "\u2190 / \u2192: one frame    Shift+\u2190 / \u2192: one second    J / L: five seconds\n" +
-            "I / O: set start / end at the playhead    Home / End: jump to start / end";
+            "I / O: set start / end at the playhead    Home / End: jump to start / end\n" +
+            "Drop a video anywhere on the window to open it.";
 
         public MainForm()
         {
@@ -39,6 +40,8 @@ namespace VideoEditor
             InitializeTimelineAndTransport();
             InitializeVideoPanel();
             InitializeAudioPanel();
+            InitializeConvenience();
+            LoadAppSettings();
 
             ffmpegPath = FfmpegLocator.FindFfmpeg();
             ffprobePath = FfmpegLocator.FindFfprobe();
@@ -357,7 +360,8 @@ namespace VideoEditor
         {
             using OpenFileDialog dlg = new OpenFileDialog
             {
-                Filter = "Video files|*.mp4;*.mkv;*.mov;*.avi;*.webm;*.flv;*.ts;*.m4v|All files|*.*"
+                Filter = "Video files|*.mp4;*.mkv;*.mov;*.avi;*.webm;*.flv;*.ts;*.m4v|All files|*.*",
+                InitialDirectory = Directory.Exists(appSettings.LastInputFolder) ? appSettings.LastInputFolder : "",
             };
 
             if (dlg.ShowDialog() != DialogResult.OK)
@@ -503,6 +507,7 @@ namespace VideoEditor
             }
 
             RememberAudioMix();
+            SaveAppSettings();
 
             if (!ConfirmOverwrite(outputPathString))
                 return;
@@ -538,7 +543,9 @@ namespace VideoEditor
             UpdateTransport();
             var cts = encodeCts = new CancellationTokenSource();
             SetEncoding(true);
+            SetLastOutput(null);
             log.Clear();
+            DateTime jobStart = DateTime.Now;
 
             try
             {
@@ -551,6 +558,9 @@ namespace VideoEditor
                 progressBar.Value = progressBar.Maximum;
                 AppendLog("");
                 AppendLog(string.Create(CultureInfo.InvariantCulture, $"Done in {sw.Elapsed.TotalSeconds:0.0} s: {summary}"));
+                // Only offer the file if this job wrote it (an edited command may write somewhere else).
+                if (outputPathString != null && File.Exists(outputPathString) && File.GetLastWriteTime(outputPathString) >= jobStart.AddSeconds(-2))
+                    SetLastOutput(outputPathString);
             }
             catch (OperationCanceledException)
             {
@@ -648,6 +658,7 @@ namespace VideoEditor
 
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            SaveAppSettings();
             encodeCts?.Cancel();
             thumbnailCts?.Cancel();
             player?.Pause();

@@ -18,6 +18,7 @@ namespace VideoEditor
 
         private IReadOnlyList<EncoderInfo> usableEncoders = new[] { EncoderCatalog.Default };
         private bool encoderChosenByUser;
+        private bool encodersDetected;
 
         private sealed record PresetItem(string Value, string Label)
         {
@@ -95,8 +96,11 @@ namespace VideoEditor
             var usable = await EncoderCatalog.DetectUsableAsync(ffmpegPath);
             usableEncoders = usable;
 
-            var keep = encoderChosenByUser ? SelectedEncoder : EncoderCatalog.PickDefault(usable);
+            var keep = encoderChosenByUser ? SelectedEncoder : SavedEncoder(usable) ?? EncoderCatalog.PickDefault(usable);
             FillEncoders(usable, keep);
+            if (!encoderChosenByUser)
+                ApplySavedPreset();
+            encodersDetected = true;
             UpdateEstimate();
         }
 
