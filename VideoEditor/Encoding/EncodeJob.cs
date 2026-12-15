@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace VideoEditor.Encoding
 {
@@ -42,6 +43,18 @@ namespace VideoEditor.Encoding
 
             try
             {
+                // Loudness: measure the clip's mix once (audio only, fast), then every encode attempt
+                // applies one linear gain to hit the target instead of riding the volume.
+                int pre = 0;
+                if (s.Normalize == AudioNormalize.Loudness && plan.HasAudio && s.Loudness == null)
+                {
+                    pre = 1;
+                    int stepsGuess = 1 + (plan.TwoPass ? 2 : 1);
+                    s.Loudness = await MeasureLoudnessAsync(s, info, plan, progress, stepsGuess, workDir, ct);
+                    if (s.Loudness == null)
+                        s.Normalize = AudioNormalize.Off;
+                }
+
                 int passes = plan.TwoPass ? 2 : 1;
                 bool firstPassDone = false;
 
@@ -50,13 +63,13 @@ namespace VideoEditor.Encoding
                     // Pass 1 stats describe the source's complexity, not the bitrate, so retries reuse them.
                     if (plan.TwoPass && !firstPassDone)
                     {
-                        await RunPassAsync(s, info, plan, 1, passLog, workDir, progress, 0, passes, ct);
+                        await RunPassAsync(s, info, plan, 1, passLog, workDir, progress, pre, pre + passes, ct);
                         firstPassDone = true;
                     }
 
                     int pass = plan.TwoPass ? 2 : 0;
                     int progressOffset = plan.TwoPass ? 1 : 0;
-                    await RunPassAsync(s, info, plan, pass, passLog, workDir, progress, progressOffset, passes, ct);
+                    await RunPassAsync(s, info, plan, pass, passLog, workDir, progress, pre + progressOffset, pre + passes, ct);
 
                     long size = new FileInfo(s.OutputPath).Length;
                     log(string.Create(CultureInfo.InvariantCulture, $"Output: {size / FfmpegCommandBuilder.BytesPerMB:0.00} MB ({size:N0} bytes)"));
@@ -116,6 +129,43 @@ namespace VideoEditor.Encoding
                     try { File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
                 }
             }
+        }
+
+        private async Task<LoudnessMeasurement?> MeasureLoudnessAsync(EncodeSettings s, MediaInfo info, EncodePlan plan,
+            IProgress<double>? progress, int stepCount, string workDir, CancellationToken ct)
+        {
+            List<string> args = FfmpegCommandBuilder.BuildLoudnessMeasure(s, info, plan);
+            log("");
+            log("Measuring loudness: ffmpeg " + FfmpegCommandBuilder.ToCommandLine(args));
+
+            var stderr = new List<string>();
+            IProgress<double>? p = progress == null ? null : new SyncProgress(f => progress.Report(f / stepCount));
+            FfmpegResult result = await FfmpegRunner.RunAsync(ffmpegPath, args, plan.Duration, p,
+                line => { lock (stderr) stderr.Add(line); }, ct, workDir);
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"Loudness measurement failed (exit code {result.ExitCode}):\r\n" + string.Join("\r\n", result.LastErrorLines));
+
+            string text;
+            lock (stderr) text = string.Join("\n", stderr);
+            int open = text.LastIndexOf('{'), close = text.LastIndexOf('}');
+            if (open < 0 || close < open)
+            {
+                log("Couldn't read the loudness measurement; skipping normalization.");
+                return null;
+            }
+
+            using var doc = JsonDocument.Parse(text[open..(close + 1)]);
+            string Get(string name) => doc.RootElement.TryGetProperty(name, out var v) ? v.GetString() ?? "" : "";
+            var m = new LoudnessMeasurement(Get("input_i"), Get("input_tp"), Get("input_lra"), Get("input_thresh"), Get("target_offset"));
+
+            if (!double.TryParse(m.InputI, NumberStyles.Float, CultureInfo.InvariantCulture, out double inputI) || double.IsInfinity(inputI))
+            {
+                log("The audio is silent; skipping normalization.");
+                return null;
+            }
+
+            log(string.Create(CultureInfo.InvariantCulture, $"Loudness: {inputI:0.0} LUFS → {s.LoudnessTarget:0.#} LUFS"));
+            return m;
         }
 
         public static string Describe(EncodePlan plan)

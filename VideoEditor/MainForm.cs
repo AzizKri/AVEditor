@@ -38,6 +38,7 @@ namespace VideoEditor
             InitializeComponent();
             InitializeTimelineAndTransport();
             InitializeVideoPanel();
+            InitializeAudioPanel();
 
             ffmpegPath = FfmpegLocator.FindFfmpeg();
             ffprobePath = FfmpegLocator.FindFfprobe();
@@ -87,7 +88,7 @@ namespace VideoEditor
             // Wire up text box events
             startFrom.TextChanged += StartFrom_TextChanged;
             endAt.TextChanged += EndAt_TextChanged;
-            mute.CheckedChanged += (_, _) => { RestartPlaybackWithNewAudio(); UpdateEstimate(); };
+            mute.CheckedChanged += (_, _) => { RestartPlaybackWithNewAudio(); UpdateAudioPanelEnabled(); UpdateEstimate(); };
             fileSize.ValueChanged += (_, _) => UpdateEstimate();
             fileSize.TextChanged += (_, _) => UpdateEstimate(); // while typing, before the box commits its value
 
@@ -130,7 +131,7 @@ namespace VideoEditor
             }
             else
             {
-                player.SetAudio(EncodeSettings.DefaultAudioTracks(mediaInfo!), mute.Checked);
+                player.SetAudio(PreviewAudioTracks(), mute.Checked);
                 player.Play();
             }
             UpdateTransport();
@@ -142,7 +143,7 @@ namespace VideoEditor
             if (!HasMedia || encodeCts != null) return;
             player!.Pause();
             SeekTo(timelineControl.StartTime, keepPlaying: false, showFrame: false);
-            player.SetAudio(EncodeSettings.DefaultAudioTracks(mediaInfo!), mute.Checked);
+            player.SetAudio(PreviewAudioTracks(), mute.Checked);
             player.Play(stopAt: timelineControl.EndTime);
             UpdateTransport();
         }
@@ -210,7 +211,7 @@ namespace VideoEditor
         {
             if (!HasMedia || !player!.IsPlaying) return;
             player.Pause();
-            player.SetAudio(EncodeSettings.DefaultAudioTracks(mediaInfo!), mute.Checked);
+            player.SetAudio(PreviewAudioTracks(), mute.Checked);
             player.Play();
         }
 
@@ -425,6 +426,7 @@ namespace VideoEditor
             AppendLog(ShortcutHelp.Replace("\n", "\r\n"));
             UpdateEstimate();
 
+            LoadAudioTracks(info);
             player.Open(path, info);
             player.ShowFrameAt(0);
             UpdateTransport(0);
@@ -499,6 +501,8 @@ namespace VideoEditor
                 MessageBox.Show(ex.Message, "Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return;
             }
+
+            RememberAudioMix();
 
             if (!ConfirmOverwrite(outputPathString))
                 return;
@@ -592,9 +596,9 @@ namespace VideoEditor
                 End = end,
                 TargetSizeMB = ReadTargetSize(),
                 MuteAudio = mute.Checked,
-                AudioTracks = EncodeSettings.DefaultAudioTracks(mediaInfo!),
             };
             ApplyVideoSettings(settings);
+            ApplyAudioSettings(settings);
             return settings;
         }
 
@@ -629,6 +633,7 @@ namespace VideoEditor
             btnSetStart.Enabled = !encoding;
             btnSetEnd.Enabled = !encoding;
             videoGroup.Enabled = !encoding;
+            audioGroup.Enabled = !encoding;
             if (encoding) progressBar.Value = 0;
         }
 

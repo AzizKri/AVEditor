@@ -9,6 +9,18 @@ namespace VideoEditor.Encoding
         public double Volume { get; set; } = 1.0;
     }
 
+    public enum AudioNormalize
+    {
+        Off,
+        /// <summary>EBU R128 loudness to <see cref="EncodeSettings.LoudnessTarget"/> LUFS (measured first, then applied linearly).</summary>
+        Loudness,
+        /// <summary>dynaudnorm: evens out quiet and loud parts over time.</summary>
+        Dynamic,
+    }
+
+    /// <summary>loudnorm's first-pass measurements, fed back into the second pass for a linear (transparent) gain.</summary>
+    public sealed record LoudnessMeasurement(string InputI, string InputTp, string InputLra, string InputThresh, string TargetOffset);
+
     public enum ResolutionMode
     {
         /// <summary>Keep the source size.</summary>
@@ -60,6 +72,13 @@ namespace VideoEditor.Encoding
 
         public bool MuteAudio { get; set; }
         public int AudioBitrateKbps { get; set; } = 128;
+        /// <summary>1 = mono, 2 = stereo.</summary>
+        public int AudioChannels { get; set; } = 2;
+        public AudioNormalize Normalize { get; set; } = AudioNormalize.Off;
+        /// <summary>Integrated loudness target for <see cref="AudioNormalize.Loudness"/>; -16 LUFS is a common "online clip" level.</summary>
+        public double LoudnessTarget { get; set; } = -16;
+        /// <summary>Filled in by EncodeJob's measuring pass; without it loudnorm runs single-pass (dynamic).</summary>
+        public LoudnessMeasurement? Loudness { get; set; }
         public List<AudioTrackSettings> AudioTracks { get; set; } = new();
 
         public EncoderInfo Encoder => EncoderCatalog.Get(EncoderId);

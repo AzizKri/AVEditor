@@ -180,13 +180,14 @@ namespace VideoEditor.Encoding
             string? audioMap = null;
             if (plan.HasAudio && !firstPass)
             {
-                if (tracks.Count == 1 && tracks[0].Volume == 1.0)
+                string? post = AudioPostFilter(s);
+                if (tracks.Count == 1 && tracks[0].Volume == 1.0 && post == null)
                 {
                     audioMap = $"0:a:{tracks[0].AudioIndex}";
                 }
                 else
                 {
-                    a.AddRange(new[] { "-filter_complex", BuildAudioFilter(tracks) });
+                    a.AddRange(new[] { "-filter_complex", BuildAudioFilter(tracks, post) });
                     audioMap = "[aout]";
                 }
             }
@@ -217,7 +218,8 @@ namespace VideoEditor.Encoding
             if (audioMap != null)
             {
                 a.AddRange(new[] { "-map", audioMap }); // after the video map: video stays stream 0
-                a.AddRange(new[] { "-c:a", "aac", "-b:a", $"{s.AudioBitrateKbps}k", "-ac", "2" });
+                a.AddRange(new[] { "-c:a", "aac", "-b:a", $"{s.AudioBitrateKbps}k",
+                                   "-ac", s.AudioChannels == 1 ? "1" : "2", "-ar", "48000" });
             }
             else
             {
@@ -339,8 +341,11 @@ namespace VideoEditor.Encoding
             return a;
         }
 
-        /// <summary>Volume + mix graph for the given tracks; its output is labelled [aout]. Also used by the preview player.</summary>
-        public static string BuildAudioFilter(List<AudioTrackSettings> tracks)
+        /// <summary>
+        /// Volume + mix graph for the given tracks, then <paramref name="postFilter"/> (e.g. normalization)
+        /// on the mix; the output is labelled [aout]. Also used by the preview player.
+        /// </summary>
+        public static string BuildAudioFilter(List<AudioTrackSettings> tracks, string? postFilter = null)
         {
             var sb = new StringBuilder();
             for (int i = 0; i < tracks.Count; i++)
@@ -349,19 +354,64 @@ namespace VideoEditor.Encoding
                     $"[0:a:{tracks[i].AudioIndex}]volume={tracks[i].Volume.ToString("0.###", CultureInfo.InvariantCulture)}[a{i}];");
             }
 
+            string mixLabel = postFilter == null ? "[aout]" : "[mix]";
             if (tracks.Count == 1)
             {
-                // Single track with a volume change: rename the chain output
+                // Single track: its volume chain is the mix
                 sb.Length--; // drop trailing ';'
-                sb.Replace("[a0]", "[aout]");
-                return sb.ToString();
+                sb.Replace("[a0]", mixLabel);
+            }
+            else
+            {
+                for (int i = 0; i < tracks.Count; i++)
+                    sb.Append($"[a{i}]");
+                // normalize=0: the volumes set above are the volumes you get (normalize=1 silently divides by the input count).
+                sb.Append(CultureInfo.InvariantCulture, $"amix=inputs={tracks.Count}:duration=longest:normalize=0{mixLabel}");
             }
 
-            for (int i = 0; i < tracks.Count; i++)
-                sb.Append($"[a{i}]");
-            // normalize=0: the volumes set above are the volumes you get (normalize=1 silently divides by the input count).
-            sb.Append(CultureInfo.InvariantCulture, $"amix=inputs={tracks.Count}:duration=longest:normalize=0[aout]");
+            if (postFilter != null)
+                sb.Append(";[mix]").Append(postFilter).Append("[aout]");
             return sb.ToString();
+        }
+
+        /// <summary>The loudnorm settings shared by the measuring pass and the encode.</summary>
+        public static string LoudnormBase(EncodeSettings s) =>
+            string.Create(CultureInfo.InvariantCulture, $"loudnorm=I={s.LoudnessTarget:0.#}:TP=-1.5:LRA=11");
+
+        /// <summary>Filter applied to the finished mix, or null for none.</summary>
+        public static string? AudioPostFilter(EncodeSettings s)
+        {
+            switch (s.Normalize)
+            {
+                case AudioNormalize.Loudness:
+                    string ln = LoudnormBase(s);
+                    if (s.Loudness is LoudnessMeasurement m)
+                    {
+                        // Second pass with the measured values: a single linear gain instead of riding the volume.
+                        ln += $":measured_I={m.InputI}:measured_TP={m.InputTp}:measured_LRA={m.InputLra}" +
+                              $":measured_thresh={m.InputThresh}:offset={m.TargetOffset}:linear=true";
+                    }
+                    // loudnorm resamples to 192 kHz internally; bring it back.
+                    return ln + ",aresample=48000";
+
+                case AudioNormalize.Dynamic:
+                    return "dynaudnorm=f=150:g=15";
+
+                default:
+                    return null;
+            }
+        }
+
+        /// <summary>Arguments for loudnorm's measuring pass over the clip's mix (audio only, no output file).</summary>
+        public static List<string> BuildLoudnessMeasure(EncodeSettings s, MediaInfo info, EncodePlan plan)
+        {
+            var a = new List<string> { "-hide_banner", "-y", "-nostats", "-progress", "pipe:1" };
+            if (plan.Start > 0)
+                a.AddRange(new[] { "-ss", TimeFormat.Arg(plan.Start) });
+            a.AddRange(new[] { "-i", s.InputPath, "-t", TimeFormat.Arg(plan.Duration), "-vn", "-sn", "-dn" });
+            string measure = LoudnormBase(s) + ":print_format=json";
+            a.AddRange(new[] { "-filter_complex", BuildAudioFilter(IncludedTracks(s, info), measure), "-map", "[aout]", "-f", "null", "-" });
+            return a;
         }
 
         private static List<AudioTrackSettings> IncludedTracks(EncodeSettings s, MediaInfo info) =>
