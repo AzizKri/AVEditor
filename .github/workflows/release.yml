@@ -1,0 +1,82 @@
+# Builds the portable release zip (the app with .NET included, plus ffmpeg).
+#  - Push a version tag (git tag v2.0.0 && git push origin v2.0.0): builds it and publishes a GitHub release
+#    with the zip attached (or adds it to the release if you already drafted one for that tag).
+#  - Run it by hand (Actions tab > Release > Run workflow): builds it as a downloadable artifact, no release.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Work out the version
+        id: version
+        run: |
+          if ("${{ github.ref_type }}" -eq "tag") { $v = "${{ github.ref_name }}".TrimStart("v") }
+          else { $v = "0.0.0-dev.${{ github.run_number }}" }
+          # The assembly version must be numeric: "2.1.0-beta" -> "2.1.0"
+          $numeric = ($v -split "[-+]")[0]
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "numeric=$numeric" >> $env:GITHUB_OUTPUT
+
+      - name: Publish
+        run: dotnet publish VideoEditor -p:PublishProfile=Portable -p:Version=${{ steps.version.outputs.numeric }} -p:InformationalVersion=${{ steps.version.outputs.version }}
+
+      - name: Zip
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path VideoEditor/bin/publish/portable/* -DestinationPath "dist/VideoEditor-${{ steps.version.outputs.version }}.zip"
+
+      - name: Upload as a build artifact (manual runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: VideoEditor-${{ steps.version.outputs.version }}
+          path: dist/*
+
+      - name: Publish the GitHub release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $v = "${{ steps.version.outputs.version }}"
+          $zip = "dist/VideoEditor-$v.zip"
+          # Hashes let people check the download against a VirusTotal scan (search VirusTotal for the hash).
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash VideoEditor/bin/publish/portable/VideoEditor.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $notes = @"
+          ## Download
+
+          **VideoEditor-$v.zip**: no installation and nothing else needed (.NET is included). Unzip anywhere and run ``VideoEditor.exe``.
+
+          > If Windows shows "Windows protected your PC", click **More info** then **Run anyway**. The app isn't code-signed yet.
+
+          SHA-256:
+          - ``VideoEditor-$v.zip``: ``$zipHash``
+          - ``VideoEditor.exe``: ``$exeHash``
+
+          "@
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $zip --clobber
+          } else {
+            gh release create $tag $zip --title "VideoEditor $v" --notes $notes --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -1,4 +1,5 @@
-﻿using System.Drawing.Drawing2D;
+﻿using System.ComponentModel;
+using System.Drawing.Drawing2D;
 using System.Globalization;
 
 namespace VideoEditor
@@ -17,9 +18,14 @@ namespace VideoEditor
         private static readonly Color SelectionColor = Color.FromArgb(255, 196, 0);
         private static readonly Color CursorColor = Color.FromArgb(255, 60, 60);
 
+        // Set at runtime from the loaded video, never in the designer.
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public double Duration { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public double StartTime { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public double EndTime { get; set; }
+        [DesignerSerializationVisibility(DesignerSerializationVisibility.Hidden)]
         public double CursorTime { get; set; }
 
         private enum DragMode { None, Start, End, Cursor }

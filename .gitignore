@@ -365,3 +365,6 @@ FodyWeavers.xsd
 Wizard.iss
 
 Output/
+
+# The release publish profile (Portable) is part of the build
+!VideoEditor/Properties/PublishProfiles/*.pubxml
