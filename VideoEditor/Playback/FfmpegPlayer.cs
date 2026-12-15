@@ -69,11 +69,39 @@ namespace VideoEditor.Playback
 
             // Decode at (about) the size it's displayed at: scaling in ffmpeg is cheap, and it keeps
             // the pipe and the per-frame copy small.
-            var v = media.Video!;
+            FitFrameToSurface();
+        }
+
+        private void FitFrameToSurface()
+        {
+            var v = info!.Video!;
             int boxW = Math.Max(16, surface.ClientSize.Width), boxH = Math.Max(16, surface.ClientSize.Height);
             double scale = Math.Min(1.0, Math.Min((double)boxW / v.Width, (double)boxH / v.Height));
             frameW = Math.Max(2, (int)(v.Width * scale) & ~1);
             frameH = Math.Max(2, (int)(v.Height * scale) & ~1);
+        }
+
+        /// <summary>
+        /// Call after the surface was resized: decodes at the new size from here on, so a bigger preview
+        /// stays sharp. Playback restarts at the same spot; a paused frame is redrawn.
+        /// </summary>
+        public void SurfaceResized()
+        {
+            if (path == null || info?.Video == null) return;
+            int oldW = frameW, oldH = frameH;
+            FitFrameToSurface();
+            if (frameW == oldW && frameH == oldH) return;
+
+            if (session is Session s)
+            {
+                double? stopAt = s.StopAt;
+                Pause();
+                Play(stopAt);
+            }
+            else
+            {
+                ShowFrameAt(Position);
+            }
         }
 
         public void SetAudio(IEnumerable<AudioTrackSettings> tracks, bool mute)

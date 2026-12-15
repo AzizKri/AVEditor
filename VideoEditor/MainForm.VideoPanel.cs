@@ -70,13 +70,13 @@ namespace VideoEditor
             videoGroup.Controls.AddRange(new Control[] { cmbEncoder, cmbPreset, cmbResolution, cmbFps, chkCopyVideo, lblEstimate, txtExtraArgs, btnCommand });
             Controls.Add(videoGroup);
 
-            toolTip.SetToolTip(cmbEncoder, "GPU encoders are much faster; the CPU (x264) encoder gives the best quality per MB.\nOnly encoders that work on this PC are listed.");
+            toolTip.SetToolTip(cmbEncoder, "GPU encoders are much faster.CPU (x264) encoder gives the best quality per MB");
             toolTip.SetToolTip(cmbPreset, "Speed vs. quality. Slower presets look better at the same file size.");
             toolTip.SetToolTip(cmbResolution, "Auto picks the largest size the bitrate can carry cleanly (when a size is set).\nType a number for a custom size, e.g. 800 or 800p (short side, never upscaled).");
-            toolTip.SetToolTip(cmbFps, "Lower frame rate = more bits per frame. Never raised above the source. Type a number for a custom rate.");
+            toolTip.SetToolTip(cmbFps, "Type a number for a custom rate");
             toolTip.SetToolTip(chkCopyVideo, "Cut without re-encoding: instant and lossless, but cuts snap to keyframes\nand the size target can't be enforced. Audio is still processed.");
             toolTip.SetToolTip(txtExtraArgs, "Extra ffmpeg output options, added last so they override the app's, e.g. -tune film");
-            toolTip.SetToolTip(btnCommand, "Show the exact ffmpeg command(s), copy them, or edit and run them.");
+            toolTip.SetToolTip(btnCommand, "Show the exact ffmpeg commands, copy them, or edit and run them.");
 
             FillEncoders(usableEncoders, EncoderCatalog.Default);
 
@@ -241,7 +241,7 @@ namespace VideoEditor
                 if (!plan.Encoder.EmbedsEverywhere)
                 {
                     color = color == SystemColors.ControlText ? Color.DarkOrange : color;
-                    lines.Add($"{plan.Encoder.Codec} may not play in Discord on every device; H.264 always does.");
+                    lines.Add($"{plan.Encoder.Codec} may not play in on every device. Choose H.264 if you want it to play everywhere");
                 }
             }
 

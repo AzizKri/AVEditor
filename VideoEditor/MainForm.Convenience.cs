@@ -22,8 +22,8 @@ namespace VideoEditor
             btnOpenFolder = new Button { Location = new Point(122, 312), Size = new Size(105, 29), Text = "Open folder", Enabled = false };
             Controls.Add(btnCopyOutput);
             Controls.Add(btnOpenFolder);
-            toolTip.SetToolTip(btnCopyOutput, "Copy the finished file to the clipboard, then paste it into Discord (Ctrl+V).");
-            toolTip.SetToolTip(btnOpenFolder, "Show the finished file in File Explorer.");
+            toolTip.SetToolTip(btnCopyOutput, "Copy the finished file to the clipboard");
+            toolTip.SetToolTip(btnOpenFolder, "Show the finished file in Explorer");
             btnCopyOutput.Click += (_, _) => CopyOutputToClipboard();
             btnOpenFolder.Click += (_, _) => OpenOutputFolder();
 
@@ -63,9 +63,9 @@ namespace VideoEditor
 
             try
             {
-                // A file drop list is what Explorer's Copy puts on the clipboard; Discord uploads it on paste.
+                // A file drop list is what Explorer's Copy puts on the clipboard, Discord uploads it on paste.
                 Clipboard.SetFileDropList(new StringCollection { lastOutputPath });
-                AppendLog($"Copied {Path.GetFileName(lastOutputPath)} to the clipboard. Paste it into Discord with Ctrl+V.");
+                AppendLog($"Copied {Path.GetFileName(lastOutputPath)} to the clipboard");
             }
             catch (System.Runtime.InteropServices.ExternalException ex)
             {
@@ -108,6 +108,9 @@ namespace VideoEditor
             cmbChannels.SelectedIndex = s.AudioChannels == 1 ? 1 : 0;
             int br = Array.IndexOf(AudioBitrates, s.AudioBitrateKbps);
             cmbAudioBitrate.SelectedIndex = br >= 0 ? br : Array.IndexOf(AudioBitrates, 128);
+
+            UpdateThemeButtons(s.Theme);
+            shownDark = IsDark(s.Theme); // Program applied this theme before creating the window
 
             // Applied once encoder detection knows what this PC can use (see DetectEncodersAsync).
             savedEncoderId = s.EncoderId;
@@ -160,11 +163,16 @@ namespace VideoEditor
             s.AudioBitrateKbps = AudioBitrates[Math.Max(0, cmbAudioBitrate.SelectedIndex)];
             if (inputPathString != null)
                 s.LastInputFolder = Path.GetDirectoryName(inputPathString);
-            if (WindowState == FormWindowState.Normal)
+            // RestoreBounds is the normal-size window while maximized; Bounds otherwise.
+            Rectangle normal = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+            if (WindowState != FormWindowState.Minimized || normal.Width > 0)
             {
-                s.WindowX = Location.X;
-                s.WindowY = Location.Y;
+                s.WindowX = normal.X;
+                s.WindowY = normal.Y;
+                s.WindowWidth = normal.Width;
+                s.WindowHeight = normal.Height;
             }
+            s.WindowMaximized = WindowState == FormWindowState.Maximized;
             s.Save();
         }
     }

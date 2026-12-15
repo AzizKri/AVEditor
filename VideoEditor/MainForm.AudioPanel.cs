@@ -21,7 +21,10 @@ namespace VideoEditor
             public required int AudioIndex { get; init; }
             public required CheckBox Include { get; init; }
             public required TrackBar Volume { get; init; }
-            public required Label Percent { get; init; }
+            public required TextBox Percent { get; init; }
+            /// <summary>The exact volume in percent. The slider snaps to 5% steps; the box can hold any whole number.</summary>
+            public int VolumePercent { get; set; }
+            public bool Syncing { get; set; }
             public required CheckBox Solo { get; init; }
         }
 
@@ -36,7 +39,7 @@ namespace VideoEditor
 
             audioGroup.Controls.Add(new Label { Text = "Normalize", Location = new Point(labelX, y + 3), AutoSize = true });
             cmbNormalize = new ComboBox { Location = new Point(fieldX, y), Width = 174, DropDownStyle = ComboBoxStyle.DropDownList };
-            cmbNormalize.Items.AddRange(new object[] { "Off", "Loudness (-16 LUFS)", "Dynamic" });
+            cmbNormalize.Items.AddRange(new object[] { "Off", "Loudness", "Dynamic" });
             cmbNormalize.SelectedIndex = 0;
             y += 31;
 
@@ -50,17 +53,17 @@ namespace VideoEditor
             y += 33;
 
             tracksPanel = new Panel { Location = new Point(6, y), Size = new Size(254, 226 - y - 6), AutoScroll = true };
-            lblNoAudio = new Label { Text = "Load a video to see its audio tracks.", Location = new Point(4, 6), AutoSize = true, ForeColor = SystemColors.GrayText };
+            lblNoAudio = new Label { Text = "Load a video to see its audio tracks", Location = new Point(4, 6), AutoSize = true, ForeColor = SystemColors.GrayText };
             tracksPanel.Controls.Add(lblNoAudio);
 
             audioGroup.Controls.AddRange(new Control[] { cmbNormalize, cmbChannels, cmbAudioBitrate, tracksPanel });
             Controls.Add(audioGroup);
 
             toolTip.SetToolTip(cmbNormalize,
-                "Loudness: measures the clip, then sets one gain so it plays at a consistent level (-16 LUFS).\n" +
-                "Dynamic: evens out quiet and loud parts over time.\nApplies to the exported file; the preview plays without it.");
-            toolTip.SetToolTip(cmbChannels, "Mono halves what the audio needs, leaving more of the size for video.");
-            toolTip.SetToolTip(cmbAudioBitrate, "Audio bitrate. It comes out of the size budget, so lower leaves more for video.");
+                "Loudness: measures the clip, then sets one gain so it plays at a consistent level.\n" +
+                "Dynamic: evens out quiet and loud parts over time.\nApplies to the exported file (does not apply to preview though)");
+            toolTip.SetToolTip(cmbChannels, "Mono plays the same audio on both sides");
+            toolTip.SetToolTip(cmbAudioBitrate, "Audio bitrate");
 
             cmbNormalize.SelectedIndexChanged += (_, _) => UpdateEstimate();
             cmbChannels.SelectedIndexChanged += (_, _) => UpdateEstimate();
@@ -92,43 +95,74 @@ namespace VideoEditor
 
             var remembered = AudioLayoutMemory.Load(info);
             var defaults = EncodeSettings.DefaultAudioTracks(info);
-            bool scroll = info.Audio.Count > 4;
-            int barW = scroll ? 72 : 89;
+            // Rows are built after the form was scaled for the screen's DPI, so scale them the same way, and
+            // fit them to the panel's width (leaving room for a scrollbar when there are many tracks).
+            float k = videoGroup.Width / 266f;
+            int S(int v) => (int)Math.Round(v * k);
+            int rowH = S(30), chkW = S(100), pctW = S(44), soloW = S(24);
+            int width = tracksPanel.ClientSize.Width - S(4) - (info.Audio.Count * rowH > tracksPanel.ClientSize.Height ? SystemInformation.VerticalScrollBarWidth : 0);
+            int barW = Math.Max(S(40), width - S(2) - chkW - pctW - S(2) - soloW);
 
             for (int i = 0; i < info.Audio.Count; i++)
             {
                 var a = info.Audio[i];
                 bool include = remembered?[i].Include ?? defaults[i].Include;
                 double volume = remembered?[i].Volume ?? defaults[i].Volume;
-                int y = 2 + i * 30;
+                int y = S(2) + i * rowH;
+                int barX = S(2) + chkW;
 
                 string label = $"{i + 1} · {(string.IsNullOrEmpty(a.Title) ? $"{a.Codec} {a.Channels}ch" : a.Title)}";
-                var chk = new CheckBox { Text = label, Checked = include, Location = new Point(2, y + 2), Size = new Size(100, 22), AutoEllipsis = true };
+                var chk = new CheckBox { Text = label, Checked = include, Location = new Point(S(2), y + S(2)), Size = new Size(chkW, S(22)), AutoEllipsis = true };
+                int volumePercent = Math.Clamp((int)Math.Round(volume * 100), 0, MaxVolumePercent);
+                // One slider step is 5%, so dragging snaps to 0, 5, ... 100 ... 200%.
                 var bar = new TrackBar
                 {
-                    Minimum = 0, Maximum = 200, SmallChange = 5, LargeChange = 25, TickStyle = TickStyle.None,
-                    AutoSize = false, Location = new Point(102, y), Size = new Size(barW, 26),
-                    Value = Math.Clamp((int)Math.Round(volume * 100), 0, 200),
+                    Minimum = 0, Maximum = MaxVolumePercent / VolumeStep, SmallChange = 1, LargeChange = 5, TickStyle = TickStyle.None,
+                    AutoSize = false, Location = new Point(barX, y), Size = new Size(barW - S(4), S(26)),
+                    Value = (int)Math.Round(volumePercent / (double)VolumeStep),
                 };
-                var pct = new Label { Location = new Point(102 + barW, y + 5), Size = new Size(44, 18), TextAlign = ContentAlignment.MiddleRight };
+                var pct = new TextBox
+                {
+                    Location = new Point(barX + barW, y + S(3)), Size = new Size(pctW, S(20)), TextAlign = HorizontalAlignment.Right,
+                    MaxLength = 4,
+                };
                 var solo = new CheckBox
                 {
-                    Text = "S", Appearance = Appearance.Button, Location = new Point(102 + barW + 46, y + 1), Size = new Size(24, 24),
+                    Text = "S", Appearance = Appearance.Button, Location = new Point(barX + barW + pctW + S(2), y + S(1)), Size = new Size(soloW, soloW),
                     TextAlign = ContentAlignment.MiddleCenter, Font = new Font(Font.FontFamily, 8F, FontStyle.Bold),
                 };
 
-                var row = new TrackRow { AudioIndex = i, Include = chk, Volume = bar, Percent = pct, Solo = solo };
+                var row = new TrackRow { AudioIndex = i, Include = chk, Volume = bar, Percent = pct, Solo = solo, VolumePercent = volumePercent };
                 trackRows.Add(row);
                 UpdatePercentLabel(row);
 
-                toolTip.SetToolTip(chk, a.DisplayName + "\nUntick to leave this track out of the export.");
-                toolTip.SetToolTip(bar, "Track volume (0–200%). Double-click the percentage to reset to 100%.");
-                toolTip.SetToolTip(pct, "Double-click to reset to 100%.");
-                toolTip.SetToolTip(solo, "Solo: hear only this track in the preview (doesn't affect the export).");
+                toolTip.SetToolTip(chk, a.DisplayName + "\nUntick to leave this track out of the export");
+                toolTip.SetToolTip(bar, "Track volume (0–200%)");
+                toolTip.SetToolTip(pct, "Volume in percent (0–200). Double-click to reset to 100%");
+                toolTip.SetToolTip(solo, "Solo: hear only this track in the preview (doesn't affect the export)");
 
                 chk.CheckedChanged += (_, _) => { UpdateRowEnabled(row); OnAudioMixChanged(); };
-                bar.ValueChanged += (_, _) => { UpdatePercentLabel(row); OnAudioMixChanged(); };
-                pct.DoubleClick += (_, _) => bar.Value = 100;
+                bar.ValueChanged += (_, _) =>
+                {
+                    if (row.Syncing) return;
+                    row.VolumePercent = bar.Value * VolumeStep;
+                    UpdatePercentLabel(row);
+                    OnAudioMixChanged();
+                };
+                pct.KeyDown += (_, e) =>
+                {
+                    if (e.KeyCode == Keys.Enter) { CommitPercentBox(row); pct.SelectAll(); e.SuppressKeyPress = true; }
+                    else if (e.KeyCode == Keys.Escape) { UpdatePercentLabel(row); pct.SelectAll(); e.SuppressKeyPress = true; }
+                    else if (e.KeyCode is Keys.Up or Keys.Down)
+                    {
+                        CommitPercentBox(row);
+                        SetVolumePercent(row, row.VolumePercent + (e.KeyCode == Keys.Up ? 1 : -1));
+                        pct.SelectAll();
+                        e.SuppressKeyPress = true;
+                    }
+                };
+                pct.Leave += (_, _) => CommitPercentBox(row);
+                pct.DoubleClick += (_, _) => SetVolumePercent(row, 100);
                 solo.CheckedChanged += (_, _) => OnSoloChanged(row);
 
                 UpdateRowEnabled(row);
@@ -139,7 +173,32 @@ namespace VideoEditor
             UpdateAudioPanelEnabled();
         }
 
-        private static void UpdatePercentLabel(TrackRow row) => row.Percent.Text = $"{row.Volume.Value}%";
+        private const int MaxVolumePercent = 200, VolumeStep = 5;
+
+        private static void UpdatePercentLabel(TrackRow row) => row.Percent.Text = $"{row.VolumePercent}%";
+
+        /// <summary>Reads the typed volume ("73", "73%" or "73.4"); anything unreadable puts the old value back.</summary>
+        private void CommitPercentBox(TrackRow row)
+        {
+            string text = row.Percent.Text.Trim().TrimEnd('%').Trim();
+            if (double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.CurrentCulture, out double v) ||
+                double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out v))
+                SetVolumePercent(row, (int)Math.Round(v));
+            else
+                UpdatePercentLabel(row);
+        }
+
+        private void SetVolumePercent(TrackRow row, int percent)
+        {
+            percent = Math.Clamp(percent, 0, MaxVolumePercent);
+            bool changed = percent != row.VolumePercent;
+            row.VolumePercent = percent;
+            row.Syncing = true;
+            row.Volume.Value = (int)Math.Round(percent / (double)VolumeStep); // nearest 5% step
+            row.Syncing = false;
+            UpdatePercentLabel(row);
+            if (changed) OnAudioMixChanged();
+        }
 
         private static void UpdateRowEnabled(TrackRow row)
         {
@@ -184,7 +243,7 @@ namespace VideoEditor
             {
                 AudioIndex = r.AudioIndex,
                 Include = r.Include.Checked,
-                Volume = r.Volume.Value / 100.0,
+                Volume = r.VolumePercent / 100.0,
             }).ToList();
 
         /// <summary>What the preview plays: the mix, or just the solo'd track.</summary>

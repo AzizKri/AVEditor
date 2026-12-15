@@ -34,13 +34,16 @@ namespace VideoEditor
             "I / O: set start / end at the playhead    Home / End: jump to start / end\n" +
             "Drop a video anywhere on the window to open it.";
 
-        public MainForm()
+        public MainForm(ReopenState? reopen = null)
         {
+            reopenState = reopen;
             InitializeComponent();
             InitializeTimelineAndTransport();
             InitializeVideoPanel();
             InitializeAudioPanel();
             InitializeConvenience();
+            InitializeThemeButtons();
+            InitializeDynamicLayout();
             LoadAppSettings();
 
             ffmpegPath = FfmpegLocator.FindFfmpeg();
@@ -101,6 +104,8 @@ namespace VideoEditor
             startFrom.TextChanged += (_, _) => UpdateEstimate();
             endAt.TextChanged += (_, _) => UpdateEstimate();
 
+            ApplyInitialWindowSize();
+
             if (ffmpegPath == null || ffprobePath == null)
             {
                 button1.Enabled = false;
@@ -114,6 +119,12 @@ namespace VideoEditor
 
             // Test the GPU encoder in the background so the first Run doesn't wait on it.
             _ = DetectEncodersAsync();
+
+            if (reopenState != null)
+            {
+                _ = RestoreReopenStateAsync(reopenState);
+                return;
+            }
 
             // "VideoEditor.exe video.mp4" (also what Windows' "Open with" does)
             string[] args = Environment.GetCommandLineArgs();
@@ -448,6 +459,7 @@ namespace VideoEditor
             double aspect = v.Height > 0 ? (double)v.Width / v.Height : 16.0 / 9;
             int stripHeight = timelineControl.Height - 17;
             int count = Math.Max(1, (int)Math.Round(timelineControl.Width / (stripHeight * aspect)));
+            thumbnailsWidth = timelineControl.Width;
 
             try
             {
@@ -644,7 +656,9 @@ namespace VideoEditor
             btnSetEnd.Enabled = !encoding;
             videoGroup.Enabled = !encoding;
             audioGroup.Enabled = !encoding;
+            btnThemeSystem.Enabled = btnThemeLight.Enabled = btnThemeDark.Enabled = !encoding;
             if (encoding) progressBar.Value = 0;
+            else if (themeReopenPending) BeginInvoke(ReopenForTheme); // Windows' theme changed mid-encode
         }
 
         private void AppendLog(string line) => log.AppendText(line + "\r\n");

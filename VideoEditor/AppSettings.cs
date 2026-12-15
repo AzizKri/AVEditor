@@ -18,9 +18,13 @@ namespace VideoEditor
         public AudioNormalize Normalize { get; set; } = AudioNormalize.Off;
         public int AudioChannels { get; set; } = 2;
         public int AudioBitrateKbps { get; set; } = 128;
+        public AppTheme Theme { get; set; } = AppTheme.System;
         public string? LastInputFolder { get; set; }
         public int? WindowX { get; set; }
         public int? WindowY { get; set; }
+        public int? WindowWidth { get; set; }
+        public int? WindowHeight { get; set; }
+        public bool WindowMaximized { get; set; }
 
         private static readonly string FilePath = Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VideoEditor", "settings.json");
