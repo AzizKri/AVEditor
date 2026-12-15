@@ -1,0 +1,136 @@
+using System.Globalization;
+
+namespace VideoEditor.Encoding
+{
+    public sealed record EncodeResult(long OutputBytes, int Attempts, double? FinalVideoKbps, bool HitTarget);
+
+    /// <summary>
+    /// Runs a whole encode: one or two passes, then checks the output against the size target
+    /// and re-encodes with a lower bitrate if it came out too big.
+    /// </summary>
+    public sealed class EncodeJob
+    {
+        private const int MaxAttempts = 3;
+
+        private readonly string ffmpegPath;
+        private readonly Action<string> log;
+
+        public EncodeJob(string ffmpegPath, Action<string> log)
+        {
+            this.ffmpegPath = ffmpegPath;
+            this.log = log;
+        }
+
+        public async Task<EncodeResult> RunAsync(EncodeSettings s, MediaInfo info, IProgress<double>? progress, CancellationToken ct)
+        {
+            if (string.Equals(Path.GetFullPath(s.InputPath), Path.GetFullPath(s.OutputPath), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The output file can't be the same as the input file.");
+
+            EncodePlan plan = FfmpegCommandBuilder.CreatePlan(s, info);
+
+            log($"Encoder: {s.Encoder}, clip: {plan.Duration.ToString("0.###", CultureInfo.InvariantCulture)} s");
+            if (plan.VideoKbps is double vk)
+                log(string.Create(CultureInfo.InvariantCulture,
+                    $"Target: {s.TargetSizeMB} MB → video {vk:0} kbps + audio {(plan.HasAudio ? s.AudioBitrateKbps : 0)} kbps{(plan.TwoPass ? ", two-pass" : "")}"));
+            else
+                log("No size target: encoding for quality.");
+
+            string workDir = Path.GetTempPath();
+            string passLog = "videoeditor2pass_" + Guid.NewGuid().ToString("N");
+
+            try
+            {
+                int passes = plan.TwoPass ? 2 : 1;
+                bool firstPassDone = false;
+
+                for (int attempt = 1; ; attempt++)
+                {
+                    // Pass 1 stats describe the source's complexity, not the bitrate, so retries reuse them.
+                    if (plan.TwoPass && !firstPassDone)
+                    {
+                        await RunPassAsync(s, info, plan, 1, passLog, workDir, progress, 0, passes, ct);
+                        firstPassDone = true;
+                    }
+
+                    int pass = plan.TwoPass ? 2 : 0;
+                    int progressOffset = plan.TwoPass ? 1 : 0;
+                    await RunPassAsync(s, info, plan, pass, passLog, workDir, progress, progressOffset, passes, ct);
+
+                    long size = new FileInfo(s.OutputPath).Length;
+                    log(string.Create(CultureInfo.InvariantCulture, $"Output: {size / FfmpegCommandBuilder.BytesPerMB:0.00} MB ({size:N0} bytes)"));
+
+                    if (plan.TargetBytes is not long target || size <= target)
+                        return new EncodeResult(size, attempt, plan.VideoKbps, true);
+
+                    if (attempt >= MaxAttempts)
+                    {
+                        log("Still over the target after retries.");
+                        return new EncodeResult(size, attempt, plan.VideoKbps, false);
+                    }
+
+                    double overshoot = (double)size / target;
+                    double plannedKbps = plan.VideoKbps!.Value;
+
+                    // Way over with NVENC means it can't get that low at this resolution (it runs out of
+                    // quantizer range on noisy/high-motion footage). x264 two-pass reliably can, so switch.
+                    if (s.Encoder != VideoEncoder.Libx264 && overshoot > 1.25)
+                    {
+                        log(string.Create(CultureInfo.InvariantCulture,
+                            $"{s.Encoder} came out {overshoot:0.0}x the target; switching to libx264 two-pass (slower, but exact)."));
+                        s.Encoder = VideoEncoder.Libx264;
+                        plan.TwoPass = true;
+                        passes = 2;
+                        continue;
+                    }
+
+                    // Scale the video share of the file down by the overshoot, plus a little extra.
+                    double audioBytes = plan.HasAudio ? s.AudioBitrateKbps * 1000.0 / 8 * plan.Duration : 0;
+                    double videoBytes = Math.Max(1, size - audioBytes);
+                    double wantedVideoBytes = target * (1 - s.SizeSafetyMargin) - audioBytes;
+                    double newKbps = plannedKbps * Math.Min(0.95, wantedVideoBytes / videoBytes);
+                    if (newKbps < FfmpegCommandBuilder.MinVideoKbps)
+                    {
+                        log("Can't lower the bitrate any further.");
+                        return new EncodeResult(size, attempt, plan.VideoKbps, false);
+                    }
+
+                    log(string.Create(CultureInfo.InvariantCulture,
+                        $"Over the {s.TargetSizeMB} MB target by {(overshoot - 1) * 100:0.#}%, re-encoding at {newKbps:0} kbps (attempt {attempt + 1})..."));
+                    plan.VideoKbps = newKbps;
+                }
+            }
+            finally
+            {
+                foreach (string f in Directory.EnumerateFiles(workDir, passLog + "*"))
+                {
+                    try { File.Delete(f); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                }
+            }
+        }
+
+        private async Task RunPassAsync(EncodeSettings s, MediaInfo info, EncodePlan plan, int pass, string passLog, string workDir,
+            IProgress<double>? progress, int passOffset, int passCount, CancellationToken ct)
+        {
+            List<string> args = FfmpegCommandBuilder.Build(s, info, plan, pass, passLog);
+            log("");
+            log((pass == 1 ? "Pass 1 (analysis):" : pass == 2 ? "Pass 2:" : "Encoding:") + " ffmpeg " + FfmpegCommandBuilder.ToCommandLine(args));
+
+            // Forward synchronously; the caller's Progress<T> already marshals to the UI thread.
+            IProgress<double>? p = progress == null ? null : new SyncProgress(f => progress.Report((passOffset + f) / passCount));
+
+            FfmpegResult result = await FfmpegRunner.RunAsync(ffmpegPath, args, plan.Duration, p, null, ct, workDir);
+            if (result.ExitCode != 0)
+            {
+                throw new InvalidOperationException(
+                    $"ffmpeg failed (exit code {result.ExitCode}):\r\n" + string.Join("\r\n", result.LastErrorLines));
+            }
+        }
+
+        private sealed class SyncProgress : IProgress<double>
+        {
+            private readonly Action<double> report;
+            public SyncProgress(Action<double> report) => this.report = report;
+            public void Report(double value) => report(value);
+        }
+    }
+}

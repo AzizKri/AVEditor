@@ -13,9 +13,13 @@
         /// <param name="disposing">true if managed resources should be disposed; otherwise, false.</param>
         protected override void Dispose(bool disposing)
         {
-            if (disposing && (components != null))
+            if (disposing)
             {
-                components.Dispose();
+                if (components != null)
+                {
+                    components.Dispose();
+                }
+                player?.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -43,6 +47,8 @@
             outputPath = new Label();
             startFrom = new TextBox();
             endAt = new TextBox();
+            picPreview = new Playback.VideoSurface();
+            progressBar = new ProgressBar();
             ((System.ComponentModel.ISupportInitialize)fileSize).BeginInit();
             SuspendLayout();
             // 
@@ -98,7 +104,8 @@
             fileSize.Font = new Font("Segoe UI", 9.75F);
             fileSize.Location = new Point(136, 68);
             fileSize.Margin = new Padding(2, 3, 2, 3);
-            fileSize.Maximum = new decimal(new int[] { 1024, 0, 0, 0 });
+            fileSize.DecimalPlaces = 1;
+            fileSize.Maximum = new decimal(new int[] { 4096, 0, 0, 0 });
             fileSize.Name = "fileSize";
             fileSize.Size = new Size(91, 25);
             fileSize.TabIndex = 6;
@@ -111,7 +118,7 @@
             label4.Name = "label4";
             label4.Size = new Size(84, 17);
             label4.TabIndex = 7;
-            label4.Text = "Start (mm:ss)";
+            label4.Text = "Start";
             label4.Click += label4_Click;
             // 
             // label5
@@ -122,7 +129,7 @@
             label5.Name = "label5";
             label5.Size = new Size(79, 17);
             label5.TabIndex = 10;
-            label5.Text = "End (mm:ss)";
+            label5.Text = "End";
             // 
             // mute
             // 
@@ -150,12 +157,14 @@
             // log
             // 
             log.Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
-            log.Enabled = false;
-            log.Font = new Font("Segoe UI", 8.25F, FontStyle.Regular, GraphicsUnit.Point, 0);
-            log.Location = new Point(12, 284);
+            log.Font = new Font("Consolas", 8.25F, FontStyle.Regular, GraphicsUnit.Point, 0);
+            log.Location = new Point(12, 352);
             log.Multiline = true;
             log.Name = "log";
-            log.Size = new Size(215, 83);
+            log.ReadOnly = true;
+            log.ScrollBars = ScrollBars.Both;
+            log.WordWrap = false;
+            log.Size = new Size(638, 110);
             log.TabIndex = 15;
             // 
             // filePath
@@ -205,11 +214,31 @@
             endAt.Size = new Size(91, 25);
             endAt.TabIndex = 20;
             // 
+            // picPreview
+            // 
+            picPreview.Location = new Point(250, 10);
+            picPreview.Name = "picPreview";
+            picPreview.Size = new Size(400, 225);
+            picPreview.TabIndex = 21;
+            picPreview.TabStop = false;
+            picPreview.Click += picPreview_Click;
+            // 
+            // progressBar
+            // 
+            progressBar.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            progressBar.Location = new Point(12, 284);
+            progressBar.Maximum = 1000;
+            progressBar.Name = "progressBar";
+            progressBar.Size = new Size(215, 20);
+            progressBar.TabIndex = 22;
+            // 
             // MainForm
             // 
             AutoScaleDimensions = new SizeF(7F, 17F);
             AutoScaleMode = AutoScaleMode.Font;
-            ClientSize = new Size(240, 379);
+            ClientSize = new Size(670, 474);
+            Controls.Add(progressBar);
+            Controls.Add(picPreview);
             Controls.Add(endAt);
             Controls.Add(startFrom);
             Controls.Add(outputPath);
@@ -252,5 +281,7 @@
         private Label outputPath;
         private TextBox startFrom;
         private TextBox endAt;
+        private Playback.VideoSurface picPreview;
+        private ProgressBar progressBar;
     }
 }
