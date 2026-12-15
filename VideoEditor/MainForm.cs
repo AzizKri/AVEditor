@@ -90,6 +90,10 @@ namespace VideoEditor
             mute.CheckedChanged += (_, _) => { RestartPlaybackWithNewAudio(); UpdateEstimate(); };
             fileSize.ValueChanged += (_, _) => UpdateEstimate();
             fileSize.TextChanged += (_, _) => UpdateEstimate(); // while typing, before the box commits its value
+
+            // Clicking into a value box selects it, so typing replaces the value instead of inserting into it.
+            foreach (Control box in new Control[] { fileSize, startFrom, endAt })
+                box.Enter += (_, _) => BeginInvoke(() => SelectAllText(box));
             startFrom.TextChanged += (_, _) => UpdateEstimate();
             endAt.TextChanged += (_, _) => UpdateEstimate();
 
@@ -252,8 +256,9 @@ namespace VideoEditor
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
-            // Leave typing in text/number boxes alone; Escape hands the keyboard back to the timeline.
-            if (ActiveControl is TextBoxBase or UpDownBase)
+            // Leave typing in text/number/combo boxes alone (an editable combo takes text like "1080p",
+            // a dropdown uses the arrows); Escape hands the keyboard back to the timeline.
+            if (ActiveControl is TextBoxBase or UpDownBase or ComboBox)
             {
                 if (keyData == Keys.Escape)
                 {
@@ -591,6 +596,15 @@ namespace VideoEditor
             };
             ApplyVideoSettings(settings);
             return settings;
+        }
+
+        private static void SelectAllText(Control box)
+        {
+            switch (box)
+            {
+                case TextBox tb: tb.SelectAll(); break;
+                case NumericUpDown nud: nud.Select(0, nud.Text.Length); break;
+            }
         }
 
         /// <summary>The size box's typed text (it only commits its Value on leaving the box), else its Value.</summary>
