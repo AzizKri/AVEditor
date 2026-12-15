@@ -70,7 +70,7 @@ namespace VideoEditor
             videoGroup.Controls.AddRange(new Control[] { cmbEncoder, cmbPreset, cmbResolution, cmbFps, chkCopyVideo, lblEstimate, txtExtraArgs, btnCommand });
             Controls.Add(videoGroup);
 
-            toolTip.SetToolTip(cmbEncoder, "GPU encoders are much faster.CPU (x264) encoder gives the best quality per MB");
+            toolTip.SetToolTip(cmbEncoder, "GPU encoders are much faster. The CPU (x264) encoder gives the best quality per MB.");
             toolTip.SetToolTip(cmbPreset, "Speed vs. quality. Slower presets look better at the same file size.");
             toolTip.SetToolTip(cmbResolution, "Auto picks the largest size the bitrate can carry cleanly (when a size is set).\nType a number for a custom size, e.g. 800 or 800p (short side, never upscaled).");
             toolTip.SetToolTip(cmbFps, "Type a number for a custom rate");
@@ -241,7 +241,7 @@ namespace VideoEditor
                 if (!plan.Encoder.EmbedsEverywhere)
                 {
                     color = color == SystemColors.ControlText ? Color.DarkOrange : color;
-                    lines.Add($"{plan.Encoder.Codec} may not play in on every device. Choose H.264 if you want it to play everywhere");
+                    lines.Add($"{plan.Encoder.Codec} may not play on every device. Choose H.264 if you want it to play everywhere.");
                 }
             }
 
