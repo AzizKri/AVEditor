@@ -57,6 +57,8 @@ namespace VideoEditor.Encoding
 
                 int passes = plan.TwoPass ? 2 : 1;
                 bool firstPassDone = false;
+                double? firstKbps = plan.VideoKbps;
+                long? previousSize = null;
 
                 for (int attempt = 1; ; attempt++)
                 {
@@ -93,13 +95,20 @@ namespace VideoEditor.Encoding
                     double plannedKbps = plan.VideoKbps!.Value;
 
                     // Way over with a GPU encoder means it can't get that low at this resolution (it runs out of
-                    // quantizer range on noisy/high-motion footage). A CPU encoder in two passes reliably can.
-                    if (plan.Encoder.IsHardware && overshoot > 1.25)
+                    // quantizer range on noisy/high-motion footage). So does a retry that barely shrank the file:
+                    // the encoder is ignoring the lower bitrate. A CPU encoder in two passes reliably gets there.
+                    bool stalled = previousSize is long prev && size > prev * 0.97;
+                    previousSize = size;
+                    if (plan.Encoder.IsHardware && (overshoot > 1.25 || stalled))
                     {
                         var fallback = EncoderCatalog.SoftwareFallback(plan.Encoder);
-                        log(string.Create(CultureInfo.InvariantCulture,
-                            $"{plan.Encoder.Id} came out {overshoot:0.0}x the target; switching to {fallback.Id} two-pass (slower, but exact)."));
+                        string why = stalled
+                            ? $"{plan.Encoder.Id} can't go lower at this resolution"
+                            : string.Create(CultureInfo.InvariantCulture, $"{plan.Encoder.Id} came out {overshoot:0.0}x the target");
+                        log($"{why}; switching to {fallback.Id} two-pass (slower, but exact).");
                         plan.Encoder = fallback;
+                        plan.VideoKbps = firstKbps; // the GPU retries' lower bitrates don't apply to a two-pass CPU encode
+                        previousSize = null;
                         plan.TwoPass = true;
                         passes = 2;
                         firstPassDone = false;
